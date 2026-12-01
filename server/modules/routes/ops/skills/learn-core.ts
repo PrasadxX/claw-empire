@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -115,29 +116,39 @@ function buildSkillLearnLabel(repo: string, skillId: string): string {
   return `${repo}#${skillId}`;
 }
 
-function resolveAgentSkillDir(agent: string): string | null {
-  if (agent === "claude-code") return path.join(process.cwd(), ".claude", "skills");
-  if (agent === "codex") return path.join(process.cwd(), ".codex", "skills");
-  if (agent === "gemini-cli") return path.join(process.cwd(), ".gemini", "skills");
-  if (agent === "kimi-code") return path.join(process.cwd(), ".kimi", "skills");
-  if (agent === "opencode") return path.join(process.cwd(), ".opencode", "skills");
-  if (agent === "github-copilot") return path.join(process.cwd(), ".copilot", "skills");
-  if (agent === "antigravity") return path.join(process.cwd(), ".antigravity", "skills");
-  return null;
+/**
+ * Skills are installed globally (user level) so that employees see them in every project
+ * worktree, not only inside the Claw-Empire folder. The skills CLI writes the skill once to
+ * ~/.agents/skills (read directly by OpenCode, Gemini CLI, Codex, ...) and links it into
+ * tool-specific folders such as ~/.claude/skills.
+ */
+function resolveAgentSkillDirs(agent: string): string[] {
+  const home = os.homedir();
+  const universal = path.join(home, ".agents", "skills");
+  if (agent === "claude-code") return [path.join(home, ".claude", "skills")];
+  if (agent === "codex") return [universal, path.join(home, ".codex", "skills")];
+  if (agent === "gemini-cli") return [universal, path.join(home, ".gemini", "skills")];
+  if (agent === "kimi-code") return [universal, path.join(home, ".kimi", "skills")];
+  if (agent === "opencode") return [universal, path.join(home, ".config", "opencode", "skills")];
+  if (agent === "github-copilot") return [universal, path.join(home, ".copilot", "skills")];
+  if (agent === "antigravity") return [universal, path.join(home, ".gemini", "antigravity", "skills")];
+  return [];
 }
 
 function detectSkillLinkStateFromFilesystem(agent: string, candidates: string[]): SkillLinkState {
-  const agentSkillDir = resolveAgentSkillDir(agent);
-  if (!agentSkillDir || !fs.existsSync(agentSkillDir)) {
+  const dirs = resolveAgentSkillDirs(agent).filter((dir) => fs.existsSync(dir));
+  if (dirs.length === 0) {
     return "unverifiable";
   }
-  for (const candidate of candidates) {
-    try {
-      if (fs.existsSync(path.join(agentSkillDir, candidate))) {
-        return "linked";
+  for (const dir of dirs) {
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(path.join(dir, candidate))) {
+          return "linked";
+        }
+      } catch {
+        // ignore and continue checks
       }
-    } catch {
-      // ignore and continue checks
     }
   }
   return "not_linked";
@@ -279,7 +290,7 @@ export function createSkillLearnCore(ctx: RuntimeContext) {
     const agents = providers
       .map((provider) => SKILL_LEARN_PROVIDER_TO_AGENT[provider])
       .filter((value, index, arr) => arr.indexOf(value) === index);
-    const args = ["--yes", "skills@latest", "add", repo, "--yes", "--agent", ...agents];
+    const args = ["--yes", "skills@latest", "add", repo, "--global", "--yes", "--agent", ...agents];
     const job: SkillLearnJob = {
       id,
       repo,
@@ -426,7 +437,7 @@ export function createSkillLearnCore(ctx: RuntimeContext) {
     let removedSkill: string | null = null;
     let sawNoMatching = true;
     for (const candidate of candidates) {
-      const args = ["--yes", "skills@latest", "remove", "--yes", "--agent", agent, "--skill", candidate];
+      const args = ["--yes", "skills@latest", "remove", "--global", "--yes", "--agent", agent, "--skill", candidate];
       try {
         const rawOutput = await execWithTimeout(SKILLS_NPX_CMD, args, SKILL_UNLEARN_TIMEOUT_MS);
         const output = stripAnsiControl(rawOutput || "").trim();
