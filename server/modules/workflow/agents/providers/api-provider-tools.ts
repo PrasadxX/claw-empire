@@ -3,10 +3,12 @@ import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { decryptSecret } from "../../../../oauth/helpers.ts";
 import type { ApiProviderRow } from "./types.ts";
+import type { StreamUsage } from "./stream-tools.ts";
 
 type DbLike = {
   prepare: (sql: string) => {
     get: (...args: any[]) => unknown;
+    run: (...args: any[]) => unknown;
   };
 };
 
@@ -27,12 +29,14 @@ type CreateApiProviderToolsDeps = {
     signal: AbortSignal,
     safeWrite: (text: string) => boolean,
     taskId?: string,
+    onUsage?: (usage: StreamUsage) => void,
   ) => Promise<void>;
   parseGeminiSSEStream: (
     body: ReadableStream<Uint8Array>,
     signal: AbortSignal,
     safeWrite: (text: string) => boolean,
     taskId?: string,
+    onUsage?: (usage: StreamUsage) => void,
   ) => Promise<void>;
 };
 
@@ -54,6 +58,7 @@ export function createApiProviderTools(deps: CreateApiProviderToolsDeps) {
     signal: AbortSignal,
     safeWrite: (text: string) => boolean,
     taskId?: string,
+    onUsage?: (usage: StreamUsage) => void,
   ): Promise<void> {
     const decoder = new TextDecoder();
     let buffer = "";
@@ -64,6 +69,20 @@ export function createApiProviderTools(deps: CreateApiProviderToolsDeps) {
       if (trimmed === "data: [DONE]") return;
       try {
         const data = JSON.parse(trimmed.slice(6));
+        if (onUsage && data.type === "message_start" && data.message?.usage) {
+          const u = data.message.usage;
+          onUsage({
+            input:
+              (Number(u.input_tokens) || 0) +
+              (Number(u.cache_creation_input_tokens) || 0) +
+              (Number(u.cache_read_input_tokens) || 0),
+            output: Number(u.output_tokens) || 0,
+          });
+        }
+        if (onUsage && data.type === "message_delta" && data.usage) {
+          // message_delta carries the cumulative output count; report only the increment above message_start.
+          onUsage({ input: 0, output: Number(data.usage.output_tokens) || 0, cumulative: true });
+        }
         if (data.type === "content_block_delta" && data.delta?.text) {
           const text = normalizeStreamChunk(data.delta.text);
           if (!text) return;
@@ -85,6 +104,40 @@ export function createApiProviderTools(deps: CreateApiProviderToolsDeps) {
       for (const line of lines) processLine(line.trim());
     }
     if (buffer.trim()) processLine(buffer.trim());
+  }
+
+  function recordApiUsage(
+    taskId: string | null,
+    provider: ApiProviderRow,
+    model: string,
+    usage: { input: number; output: number; costUsd?: number },
+  ): void {
+    if (!usage.input && !usage.output) return;
+    try {
+      const agentRow = taskId
+        ? (db.prepare("SELECT assigned_agent_id FROM tasks WHERE id = ?").get(taskId) as
+            | { assigned_agent_id: string | null }
+            | undefined)
+        : undefined;
+      db.prepare(
+        `INSERT INTO api_usage_log
+           (task_id, agent_id, provider_id, provider_type, model, input_tokens, output_tokens, reported_cost_usd, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        taskId,
+        agentRow?.assigned_agent_id ?? null,
+        provider.id,
+        provider.type,
+        model,
+        usage.input,
+        usage.output,
+        usage.costUsd ?? null,
+        Date.now(),
+      );
+      broadcast("api_usage_update", { task_id: taskId, model, input: usage.input, output: usage.output });
+    } catch (err) {
+      console.error(`[Claw-Empire] Failed to record API usage: ${(err as Error).message}`);
+    }
   }
 
   function getApiProviderById(providerId: string): ApiProviderRow | null {
@@ -181,6 +234,10 @@ export function createApiProviderTools(deps: CreateApiProviderToolsDeps) {
           { role: "user", content: prompt },
         ],
         stream: true,
+        // Every built-in OpenAI-compatible preset accepts this; it adds a final chunk with token usage.
+        // "custom" endpoints are left alone in case they reject unknown fields.
+        ...(provider.type !== "custom" ? { stream_options: { include_usage: true } } : {}),
+        ...(provider.type === "openrouter" ? { usage: { include: true } } : {}),
       }),
     };
   }
@@ -216,6 +273,19 @@ export function createApiProviderTools(deps: CreateApiProviderToolsDeps) {
 
     const req = buildApiProviderRequest(provider, model, prompt, projectPath);
 
+    // Token accounting. Incremental reports are summed; cumulative ones replace the running value.
+    const usage = { input: 0, output: 0, costUsd: undefined as number | undefined };
+    const onUsage = (u: StreamUsage) => {
+      if (u.cumulative) {
+        if (u.input) usage.input = Math.max(usage.input, u.input);
+        usage.output = Math.max(usage.output, u.output);
+      } else {
+        usage.input += u.input;
+        usage.output += u.output;
+      }
+      if (typeof u.costUsd === "number") usage.costUsd = (usage.costUsd ?? 0) + u.costUsd;
+    };
+
     const resp = await fetch(req.url, {
       method: "POST",
       headers: req.headers,
@@ -229,12 +299,14 @@ export function createApiProviderTools(deps: CreateApiProviderToolsDeps) {
     }
 
     if (provider.type === "anthropic") {
-      await parseAnthropicSSEStream(resp.body!, signal, safeWrite, taskId);
+      await parseAnthropicSSEStream(resp.body!, signal, safeWrite, taskId, onUsage);
     } else if (provider.type === "google") {
-      await parseGeminiSSEStream(resp.body!, signal, safeWrite, taskId);
+      await parseGeminiSSEStream(resp.body!, signal, safeWrite, taskId, onUsage);
     } else {
-      await parseSSEStream(resp.body!, signal, safeWrite, taskId);
+      await parseSSEStream(resp.body!, signal, safeWrite, taskId, onUsage);
     }
+
+    recordApiUsage(taskId ?? null, provider, model, usage);
 
     safeWrite(`\n---\n[api:${provider.type}] Done.\n`);
     if (taskId) {

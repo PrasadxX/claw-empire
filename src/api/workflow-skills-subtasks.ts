@@ -1,4 +1,4 @@
-import { del, patch, post, request } from "./core";
+import { del, patch, post, put, request } from "./core";
 
 import type { MessengerChannelType, SubTask, WorkflowPackKey } from "../types";
 
@@ -88,6 +88,44 @@ export async function getCliUsage(): Promise<{ ok: boolean; usage: Record<string
 
 export async function refreshCliUsage(): Promise<{ ok: boolean; usage: Record<string, CliUsageEntry> }> {
   return post("/api/cli-usage/refresh") as Promise<{ ok: boolean; usage: Record<string, CliUsageEntry> }>;
+}
+
+// API-provider token usage and estimated cost
+export interface ApiUsageItem {
+  agent_id: string | null;
+  agent_name: string | null;
+  provider_type: string;
+  model: string;
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  reported_cost_usd: number | null;
+  estimated_cost_usd: number | null;
+  last_used_at: number;
+}
+
+export interface ApiUsageReport {
+  ok: boolean;
+  days: number;
+  items: ApiUsageItem[];
+  total_cost_usd: number;
+  unpriced_runs: number;
+}
+
+export type ApiModelPricing = Record<string, { input: number; output: number }>;
+
+export async function getApiUsage(days = 30): Promise<ApiUsageReport> {
+  return request<ApiUsageReport>(`/api/api-usage?days=${days}`);
+}
+
+export async function getApiModelPricing(): Promise<{ ok: boolean; pricing: ApiModelPricing }> {
+  return request<{ ok: boolean; pricing: ApiModelPricing }>("/api/api-usage/pricing");
+}
+
+export async function saveApiModelPricing(
+  pricing: ApiModelPricing,
+): Promise<{ ok: boolean; pricing: ApiModelPricing }> {
+  return put<{ ok: boolean; pricing: ApiModelPricing }>("/api/api-usage/pricing", { pricing });
 }
 
 // Skills

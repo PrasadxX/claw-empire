@@ -35,5 +35,6 @@ export const API_TYPE_PRESETS: Record<ApiProviderType, { label: string; base_url
   together: { label: "Together", base_url: "https://api.together.xyz/v1" },
   groq: { label: "Groq", base_url: "https://api.groq.com/openai/v1" },
   cerebras: { label: "Cerebras", base_url: "https://api.cerebras.ai/v1" },
-  custom: { label: "Custom", base_url: "" },
+  // OmniRoute exposes an OpenAI-compatible gateway on localhost:20128 by default.
+  custom: { label: "Custom / OmniRoute", base_url: "http://localhost:20128/v1" },
 };

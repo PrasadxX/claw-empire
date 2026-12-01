@@ -12,6 +12,15 @@ type CreateStreamToolsDeps = {
   completeSubtaskFromCli: (cliToolUseId: string) => void;
 };
 
+export type StreamUsage = {
+  input: number;
+  output: number;
+  /** Provider-reported cost in USD (OpenRouter), if any. */
+  costUsd?: number;
+  /** True when the values are running totals rather than increments. */
+  cumulative?: boolean;
+};
+
 export function createStreamTools(deps: CreateStreamToolsDeps) {
   const { db, broadcast, normalizeStreamChunk, createSubtaskFromCli, completeSubtaskFromCli } = deps;
 
@@ -97,6 +106,7 @@ export function createStreamTools(deps: CreateStreamToolsDeps) {
     signal: AbortSignal,
     safeWrite: (text: string) => boolean,
     taskId?: string,
+    onUsage?: (usage: StreamUsage) => void,
   ): Promise<void> {
     const decoder = new TextDecoder();
     let buffer = "";
@@ -108,6 +118,13 @@ export function createStreamTools(deps: CreateStreamToolsDeps) {
       if (trimmed === "data: [DONE]") return;
       try {
         const data = JSON.parse(trimmed.slice(6));
+        if (onUsage && data.usage && typeof data.usage === "object") {
+          onUsage({
+            input: Number(data.usage.prompt_tokens) || 0,
+            output: Number(data.usage.completion_tokens) || 0,
+            costUsd: typeof data.usage.cost === "number" ? data.usage.cost : undefined,
+          });
+        }
         const delta = data.choices?.[0]?.delta;
         if (delta?.content) {
           const text = normalizeStreamChunk(delta.content);
@@ -139,6 +156,7 @@ export function createStreamTools(deps: CreateStreamToolsDeps) {
     signal: AbortSignal,
     safeWrite: (text: string) => boolean,
     taskId?: string,
+    onUsage?: (usage: StreamUsage) => void,
   ): Promise<void> {
     const decoder = new TextDecoder();
     let buffer = "";
@@ -149,6 +167,15 @@ export function createStreamTools(deps: CreateStreamToolsDeps) {
       if (!trimmed.startsWith("data: ")) return;
       try {
         const data = JSON.parse(trimmed.slice(6));
+        const usageMeta = data.response?.usageMetadata ?? data.usageMetadata;
+        if (onUsage && usageMeta && typeof usageMeta === "object") {
+          // Gemini reports cumulative totals on each chunk; the consumer keeps the last value.
+          onUsage({
+            input: Number(usageMeta.promptTokenCount) || 0,
+            output: (Number(usageMeta.candidatesTokenCount) || 0) + (Number(usageMeta.thoughtsTokenCount) || 0),
+            cumulative: true,
+          });
+        }
         const candidates = data.response?.candidates ?? data.candidates;
         if (Array.isArray(candidates)) {
           for (const candidate of candidates) {

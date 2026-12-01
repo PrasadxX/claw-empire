@@ -290,7 +290,99 @@ function sendNotFound(res: Response): void {
   res.status(404).json({ error: "not_found" });
 }
 
+type ModelPricing = Record<string, { input: number; output: number }>;
+
+function readModelPricing(db: DatabaseSync): ModelPricing {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'apiModelPricing'").get() as
+    | { value: string }
+    | undefined;
+  if (!row) return {};
+  try {
+    const parsed = JSON.parse(row.value);
+    return parsed && typeof parsed === "object" ? (parsed as ModelPricing) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Token usage and estimated cost for API-provider agents.
+ * Cost comes from the provider when it reports one (OpenRouter); otherwise from the
+ * user-maintained per-model price table (USD per 1M tokens) in settings.apiModelPricing.
+ */
+function registerApiUsageRoutes(app: Express, db: DatabaseSync): void {
+  app.get("/api/api-usage", (req: Request, res: Response) => {
+    const days = Math.max(1, Math.min(365, Number(req.query.days) || 30));
+    const since = Date.now() - days * 24 * 60 * 60 * 1000;
+    const rows = db
+      .prepare(
+        `SELECT u.agent_id, a.name AS agent_name, u.provider_type, u.model,
+                COUNT(*) AS runs,
+                SUM(u.input_tokens) AS input_tokens,
+                SUM(u.output_tokens) AS output_tokens,
+                SUM(u.reported_cost_usd) AS reported_cost_usd,
+                MAX(u.created_at) AS last_used_at
+           FROM api_usage_log u
+           LEFT JOIN agents a ON a.id = u.agent_id
+          WHERE u.created_at >= ?
+          GROUP BY u.agent_id, u.provider_type, u.model
+          ORDER BY input_tokens + output_tokens DESC`,
+      )
+      .all(since) as Array<{
+      agent_id: string | null;
+      agent_name: string | null;
+      provider_type: string;
+      model: string;
+      runs: number;
+      input_tokens: number;
+      output_tokens: number;
+      reported_cost_usd: number | null;
+      last_used_at: number;
+    }>;
+    const pricing = readModelPricing(db);
+    let totalCost = 0;
+    let unpricedRuns = 0;
+    const items = rows.map((r) => {
+      let cost: number | null = r.reported_cost_usd;
+      if (cost == null && pricing[r.model]) {
+        const p = pricing[r.model];
+        cost = (r.input_tokens * p.input + r.output_tokens * p.output) / 1_000_000;
+      }
+      if (cost == null) unpricedRuns += r.runs;
+      else totalCost += cost;
+      return { ...r, estimated_cost_usd: cost };
+    });
+    res.json({ ok: true, days, items, total_cost_usd: totalCost, unpriced_runs: unpricedRuns });
+  });
+
+  app.get("/api/api-usage/pricing", (_req: Request, res: Response) => {
+    res.json({ ok: true, pricing: readModelPricing(db) });
+  });
+
+  app.put("/api/api-usage/pricing", (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { pricing?: unknown };
+    const input = body.pricing;
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return res.status(400).json({ ok: false, error: "pricing must be an object of { model: { input, output } }" });
+    }
+    const clean: ModelPricing = {};
+    for (const [model, v] of Object.entries(input as Record<string, any>)) {
+      const i = Number(v?.input);
+      const o = Number(v?.output);
+      if (!model.trim() || !Number.isFinite(i) || !Number.isFinite(o) || i < 0 || o < 0) {
+        return res.status(400).json({ ok: false, error: `invalid price for model '${model}'` });
+      }
+      clean[model.trim()] = { input: i, output: o };
+    }
+    db.prepare(
+      "INSERT INTO settings (key, value) VALUES ('apiModelPricing', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).run(JSON.stringify(clean));
+    res.json({ ok: true, pricing: clean });
+  });
+}
+
 export function registerApiProviderRoutes({ app, db, nowMs }: RegisterApiProviderRoutesOptions): void {
+  registerApiUsageRoutes(app, db);
   app.get("/api/api-providers", (_req, res) => {
     const rows = db.prepare("SELECT * FROM api_providers ORDER BY created_at ASC").all() as ApiProviderRow[];
     const providers = rows.map((row) => ({

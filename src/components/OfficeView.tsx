@@ -11,6 +11,7 @@ import {
 import { useI18n } from "../i18n";
 import { useTheme, type ThemeMode } from "../ThemeContext";
 import CliUsagePanel from "./office-view/CliUsagePanel";
+import ApiUsagePanel from "./office-view/ApiUsagePanel";
 import VirtualPadOverlay from "./office-view/VirtualPadOverlay";
 import {
   type OfficeViewProps,
@@ -416,6 +417,7 @@ export default function OfficeView({
         onRefreshUsage={handleRefreshUsage}
         t={t}
       />
+      <ApiUsagePanel />
     </div>
   );
 }

@@ -255,6 +255,20 @@ CREATE TABLE IF NOT EXISTS cli_usage_cache (
   updated_at INTEGER DEFAULT (unixepoch()*1000)
 );
 
+CREATE TABLE IF NOT EXISTS api_usage_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT,
+  agent_id TEXT,
+  provider_id TEXT,
+  provider_type TEXT,
+  model TEXT,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reported_cost_usd REAL,
+  created_at INTEGER DEFAULT (unixepoch()*1000)
+);
+CREATE INDEX IF NOT EXISTS idx_api_usage_log_agent ON api_usage_log(agent_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS subtasks (
   id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
