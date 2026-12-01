@@ -245,6 +245,9 @@ export function createCliRuntimeTools(deps: CliRuntimeDeps) {
     cleanEnv.FORCE_COLOR = "0";
     cleanEnv.CI = "1";
     if (!cleanEnv.TERM) cleanEnv.TERM = "dumb";
+    // Some CLIs (OpenCode) resolve their working directory from $PWD instead of the real cwd, so a
+    // stale PWD inherited from the server makes them edit the wrong folder. Pin it to the project.
+    cleanEnv.PWD = projectPath;
 
     const child = spawn(args[0], args.slice(1), {
       cwd: projectPath,
