@@ -189,6 +189,9 @@ export function createUsageCliTools(deps: CreateUsageCliToolsDeps) {
         return null;
       },
       checkAuth: () => {
+        // Personal Google-login access was retired for Gemini CLI in June 2026; AI Studio API keys are the
+        // supported route, and Gemini CLI reads them from these environment variables.
+        if (process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim()) return true;
         if (readGeminiCredsFromKeychain()) return true;
         if (jsonHasKey(path.join(os.homedir(), ".gemini", "oauth_creds.json"), "access_token")) return true;
         const appData = process.env.APPDATA;
