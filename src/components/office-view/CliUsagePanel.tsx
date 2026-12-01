@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import type { CliUsageEntry, CliUsageWindow } from "../../api";
+import { useEffect, useState, type ReactNode } from "react";
+import { getApiUsage, type ApiUsageReport, type CliUsageEntry, type CliUsageWindow } from "../../api";
 import type { UiLanguage } from "../../i18n";
 import type { CliStatusMap } from "../../types";
 import { formatReset } from "./drawing-furniture-b";
@@ -72,6 +72,13 @@ const CLI_DISPLAY: Array<{ key: string; name: string; icon: ReactNode; color: st
     bgColor: "bg-blue-500/15 border-blue-400/30",
   },
   {
+    key: "opencode",
+    name: "OpenCode",
+    icon: "⚪",
+    color: "text-slate-200",
+    bgColor: "bg-slate-500/15 border-slate-400/30",
+  },
+  {
     key: "copilot",
     name: "Copilot",
     icon: "🚀",
@@ -99,6 +106,27 @@ export default function CliUsagePanel({
     const status = cliStatus?.[cli.key as keyof CliStatusMap];
     return status?.installed && status?.authenticated;
   });
+
+  // Today's and this week's tokens per provider, from the office's own run log.
+  const [today, setToday] = useState<ApiUsageReport["by_provider"]>({});
+  const [week, setWeek] = useState<ApiUsageReport["by_provider"]>({});
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      Promise.all([getApiUsage(1), getApiUsage(7)])
+        .then(([d, w]) => {
+          if (cancelled) return;
+          setToday(d.by_provider ?? {});
+          setWeek(w.by_provider ?? {});
+        })
+        .catch(() => {});
+    void load();
+    const timer = window.setInterval(load, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [refreshing]);
 
   if (connectedClis.length === 0) return null;
 
@@ -173,9 +201,28 @@ export default function CliUsagePanel({
                 {usage?.error === "not_implemented" && (
                   <p className="text-[11px] text-slate-500 italic">{t(LOCALE_TEXT.cliNoApi)}</p>
                 )}
-                {usage?.error && usage.error !== "unauthenticated" && usage.error !== "not_implemented" && (
-                  <p className="text-[11px] text-slate-500 italic">{t(LOCALE_TEXT.cliUnavailable)}</p>
+                {usage?.error === "api_key" && (
+                  <p className="text-[11px] text-slate-400">
+                    AI Studio API key. Google doesn&apos;t report remaining quota; limits are per model.{" "}
+                    <a
+                      href="https://aistudio.google.com/usage"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-blue-300 underline"
+                    >
+                      Check quota
+                    </a>
+                  </p>
                 )}
+                {usage?.error === "metered" && (
+                  <p className="text-[11px] text-slate-400">
+                    Pay-per-use through its logged-in providers (OpenCode Zen, Cloudflare, …). No quota window.
+                  </p>
+                )}
+                {usage?.error &&
+                  !["unauthenticated", "not_implemented", "api_key", "metered"].includes(usage.error) && (
+                    <p className="text-[11px] text-slate-500 italic">{t(LOCALE_TEXT.cliUnavailable)}</p>
+                  )}
 
                 {!usage && <p className="text-[11px] text-slate-500 italic">{t(LOCALE_TEXT.cliLoading)}</p>}
 
@@ -227,11 +274,51 @@ export default function CliUsagePanel({
                 {usage && !usage.error && usage.windows.length === 0 && (
                   <p className="text-[11px] text-slate-500 italic">{t(LOCALE_TEXT.cliNoData)}</p>
                 )}
+
+                <UsageFooter providerKey={cli.key} today={today[cli.key]} week={week[cli.key]} />
               </div>
             );
           })}
         </div>
       </div>
+    </div>
+  );
+}
+
+type ProviderTotals = ApiUsageReport["by_provider"][string] | undefined;
+
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+/** Tokens the office itself used through this provider, so every card shows real consumption. */
+function UsageFooter({
+  providerKey,
+  today,
+  week,
+}: {
+  providerKey: string;
+  today: ProviderTotals;
+  week: ProviderTotals;
+}) {
+  const subscription = ["claude", "codex", "copilot", "antigravity"].includes(providerKey);
+  const line = (label: string, v: ProviderTotals) => (
+    <div className="flex items-center justify-between text-[10px]">
+      <span className="text-slate-400">{label}</span>
+      <span className="tabular-nums text-slate-300">
+        {v ? `${v.runs} run${v.runs === 1 ? "" : "s"} · ${fmtTokens(v.input_tokens + v.output_tokens)} tok` : "—"}
+        {v && !subscription && v.cost_usd > 0 && (
+          <span className="ml-1 text-emerald-300">${v.cost_usd.toFixed(2)}</span>
+        )}
+      </span>
+    </div>
+  );
+  return (
+    <div className="mt-2 space-y-0.5 border-t border-slate-700/40 pt-1.5">
+      {line("Office today", today)}
+      {line("Office 7 days", week)}
     </div>
   );
 }

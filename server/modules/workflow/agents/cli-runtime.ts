@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createCliUsageAccumulator } from "./cli-usage-recorder.ts";
 
 type CliRuntimeDeps = {
   db: any;
@@ -217,6 +218,37 @@ export function createCliRuntimeTools(deps: CliRuntimeDeps) {
     return parts.join(path.delimiter);
   }
 
+  function recordCliRunUsage(
+    taskId: string,
+    provider: string,
+    model: string | undefined,
+    usage: ReturnType<ReturnType<typeof createCliUsageAccumulator>["finish"]>,
+  ): void {
+    if (!usage) return;
+    try {
+      const row = db.prepare("SELECT assigned_agent_id FROM tasks WHERE id = ?").get(taskId) as
+        | { assigned_agent_id: string | null }
+        | undefined;
+      db.prepare(
+        `INSERT INTO api_usage_log
+           (task_id, agent_id, provider_id, provider_type, model, input_tokens, output_tokens, reported_cost_usd, created_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        taskId,
+        row?.assigned_agent_id ?? null,
+        provider,
+        model || `${provider} (default)`,
+        usage.input,
+        usage.output,
+        usage.costUsd,
+        Date.now(),
+      );
+      broadcast("api_usage_update", { task_id: taskId, provider, input: usage.input, output: usage.output });
+    } catch (err) {
+      console.error(`[Claw-Empire] Failed to record CLI usage: ${(err as Error).message}`);
+    }
+  }
+
   function spawnCliAgent(
     taskId: string,
     provider: string,
@@ -329,6 +361,8 @@ export function createCliRuntimeTools(deps: CliRuntimeDeps) {
       appendTaskLog(taskId, "error", `Agent spawn failed: ${err.message}`);
     });
 
+    const usageAcc = createCliUsageAccumulator(provider);
+
     // Deliver prompt via stdin (cross-platform safe)
     child.stdin?.write(prompt);
     child.stdin?.end();
@@ -336,6 +370,7 @@ export function createCliRuntimeTools(deps: CliRuntimeDeps) {
     // Pipe agent output to log file AND broadcast via WebSocket
     stdoutListener = (chunk: Buffer) => {
       touchIdleTimer();
+      usageAcc.feed(chunk.toString("utf8"));
       const text = normalizeStreamChunk(chunk, { dropCliNoise: true });
       if (!text) return;
       if (shouldSkipDuplicateCliOutput(taskId, "stdout", text)) return;
@@ -359,6 +394,7 @@ export function createCliRuntimeTools(deps: CliRuntimeDeps) {
       clearRunTimers();
       detachOutputListeners();
       safeEnd();
+      recordCliRunUsage(taskId, provider, model, usageAcc.finish());
       try {
         fs.unlinkSync(promptPath);
       } catch {

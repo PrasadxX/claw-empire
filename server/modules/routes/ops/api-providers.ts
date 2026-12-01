@@ -292,6 +292,9 @@ function sendNotFound(res: Response): void {
 
 type ModelPricing = Record<string, { input: number; output: number }>;
 
+/** Providers whose runs are covered by a flat subscription, so per-run cost is not real spend. */
+const SUBSCRIPTION_PROVIDERS = new Set(["claude", "codex", "copilot", "antigravity"]);
+
 function readModelPricing(db: DatabaseSync): ModelPricing {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'apiModelPricing'").get() as
     | { value: string }
@@ -342,17 +345,34 @@ function registerApiUsageRoutes(app: Express, db: DatabaseSync): void {
     const pricing = readModelPricing(db);
     let totalCost = 0;
     let unpricedRuns = 0;
+    const byProvider: Record<string, { runs: number; input_tokens: number; output_tokens: number; cost_usd: number }> =
+      {};
     const items = rows.map((r) => {
-      let cost: number | null = r.reported_cost_usd;
-      if (cost == null && pricing[r.model]) {
+      const billing = SUBSCRIPTION_PROVIDERS.has(r.provider_type) ? "subscription" : "metered";
+      let cost: number | null = billing === "subscription" ? null : r.reported_cost_usd;
+      if (billing === "metered" && cost == null && pricing[r.model]) {
         const p = pricing[r.model];
         cost = (r.input_tokens * p.input + r.output_tokens * p.output) / 1_000_000;
       }
-      if (cost == null) unpricedRuns += r.runs;
-      else totalCost += cost;
-      return { ...r, estimated_cost_usd: cost };
+      if (billing === "metered") {
+        if (cost == null) unpricedRuns += r.runs;
+        else totalCost += cost;
+      }
+      const agg = (byProvider[r.provider_type] ??= { runs: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 });
+      agg.runs += r.runs;
+      agg.input_tokens += r.input_tokens;
+      agg.output_tokens += r.output_tokens;
+      agg.cost_usd += cost ?? 0;
+      return { ...r, billing, estimated_cost_usd: cost };
     });
-    res.json({ ok: true, days, items, total_cost_usd: totalCost, unpriced_runs: unpricedRuns });
+    res.json({
+      ok: true,
+      days,
+      items,
+      by_provider: byProvider,
+      total_cost_usd: totalCost,
+      unpriced_runs: unpricedRuns,
+    });
   });
 
   app.get("/api/api-usage/pricing", (_req: Request, res: Response) => {

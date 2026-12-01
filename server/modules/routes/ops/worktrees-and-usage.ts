@@ -334,7 +334,7 @@ export function registerWorktreeAndUsageRoutes(ctx: RuntimeContext): {
   }
 
   async function refreshCliUsageData(): Promise<Record<string, CliUsageEntry>> {
-    const providers = ["claude", "codex", "gemini", "copilot", "antigravity"];
+    const providers = ["claude", "codex", "gemini", "opencode", "copilot", "antigravity"];
     const usage: Record<string, CliUsageEntry> = {};
 
     const fetchMap: Record<string, () => Promise<CliUsageEntry>> = {
@@ -356,6 +356,17 @@ export function registerWorktreeAndUsageRoutes(ctx: RuntimeContext): {
       const fetcher = fetchMap[p];
       if (fetcher) {
         usage[p] = await fetcher();
+        // Gemini CLI on an AI Studio key has no subscription windows to report; quota is per key/model.
+        if (
+          p === "gemini" &&
+          usage[p].error === "unauthenticated" &&
+          (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY)
+        ) {
+          usage[p] = { windows: [], error: "api_key" };
+        }
+      } else if (p === "opencode") {
+        // OpenCode bills per request through whichever providers it is logged in to; there is no quota window.
+        usage[p] = { windows: [], error: "metered" };
       } else {
         usage[p] = { windows: [], error: "not_implemented" };
       }

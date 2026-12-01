@@ -100,6 +100,7 @@ export interface ApiUsageItem {
   input_tokens: number;
   output_tokens: number;
   reported_cost_usd: number | null;
+  billing: "subscription" | "metered";
   estimated_cost_usd: number | null;
   last_used_at: number;
 }
@@ -108,6 +109,7 @@ export interface ApiUsageReport {
   ok: boolean;
   days: number;
   items: ApiUsageItem[];
+  by_provider: Record<string, { runs: number; input_tokens: number; output_tokens: number; cost_usd: number }>;
   total_cost_usd: number;
   unpriced_runs: number;
 }

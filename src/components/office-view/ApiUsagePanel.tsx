@@ -23,9 +23,9 @@ function formatUsd(n: number | null): string {
 }
 
 /**
- * Token consumption and estimated spend for agents that run on API keys
- * (Groq, OpenRouter, OpenAI, Google AI Studio, custom / OmniRoute, ...).
- * Subscription CLIs are covered by CliUsagePanel.
+ * Token consumption and estimated spend per employee, for every run the office makes:
+ * CLI employees (Claude, Gemini, OpenCode) and API-key employees alike. Subscription runs
+ * show "plan" because their per-run price is not real spend.
  */
 export default function ApiUsagePanel() {
   const [days, setDays] = useState<(typeof RANGE_OPTIONS)[number]>(30);
@@ -94,7 +94,7 @@ export default function ApiUsagePanel() {
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300">
               $
             </span>
-            API usage &amp; cost
+            Usage &amp; cost by employee
           </h3>
           <div className="flex items-center gap-2">
             {RANGE_OPTIONS.map((d) => (
@@ -181,7 +181,7 @@ export default function ApiUsagePanel() {
             </button>
           </div>
         ) : items.length === 0 ? (
-          <p className="text-xs text-slate-500">No API-provider runs in this period.</p>
+          <p className="text-xs text-slate-500">No employee runs in this period.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -210,7 +210,11 @@ export default function ApiUsagePanel() {
                       {formatTokens(item.input_tokens + item.output_tokens)}
                     </td>
                     <td className="py-1 text-right tabular-nums text-emerald-300">
-                      {formatUsd(item.estimated_cost_usd)}
+                      {item.billing === "subscription" ? (
+                        <span className="text-slate-500">plan</span>
+                      ) : (
+                        formatUsd(item.estimated_cost_usd)
+                      )}
                     </td>
                   </tr>
                 ))}
